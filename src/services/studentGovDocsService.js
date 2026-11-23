@@ -371,7 +371,7 @@ export function filterStudentGovDocuments({
   const queryTokens = normalizedQuery.split(/\s+/).filter(Boolean);
 
   return documents.filter((doc) => {
-    if (academicYear && doc.academic_year && doc.academic_year !== academicYear) {
+    if (academicYear && academicYear !== 'ALL' && doc.academic_year && doc.academic_year !== academicYear) {
       return false;
     }
     if (selectedCategory !== 'Wszystkie' && doc.category !== selectedCategory) {
@@ -401,6 +401,9 @@ export function filterStudentGovDocuments({
   });
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isValidUuid = (val) => typeof val === 'string' && UUID_REGEX.test(val);
+
 /**
  * Główny serwis wymiany danych z Supabase + pamięcią lokalną
  */
@@ -414,7 +417,7 @@ export const studentGovDocsService = {
         .eq('organization_id', ORG_ID)
         .order('document_date', { ascending: false });
 
-      if (academicYear) {
+      if (academicYear && academicYear !== 'ALL') {
         query = query.eq('academic_year', academicYear);
       }
 
@@ -454,9 +457,10 @@ export const studentGovDocsService = {
   // Zapis / aktualizacja aktu
   async saveDocument(doc) {
     const rawDate = doc.document_date || doc.date || new Date().toISOString().slice(0, 10);
+    const rawAcademicYear = doc.academic_year || doc.academicYear || '2026/2027';
     const payload = {
       organization_id: ORG_ID,
-      academic_year: doc.academic_year || doc.academicYear || '2026/2027',
+      academic_year: rawAcademicYear === 'ALL' ? '2026/2027' : rawAcademicYear,
       code: String(doc.code || '').trim(),
       title: String(doc.title || '').trim(),
       category: doc.category || 'Uchwały Zarządu',
@@ -472,24 +476,36 @@ export const studentGovDocsService = {
     };
 
     let saved = null;
+    let cloudError = null;
     try {
-      if (doc.id && !String(doc.id).startsWith('doc_ss_')) {
+      if (isValidUuid(doc.id)) {
         const { data, error } = await supabase
           .from('official_documents')
           .update(payload)
           .eq('id', doc.id)
           .select()
           .single();
-        if (!error && data) saved = data;
+        if (error) {
+          cloudError = error.message || error.code || 'Błąd aktualizacji w Supabase';
+          console.warn('[studentGovDocsService] Supabase updateDocument error:', error);
+        } else if (data) {
+          saved = data;
+        }
       } else {
         const { data, error } = await supabase
           .from('official_documents')
-          .insert([payload])
+          .upsert([payload], { onConflict: 'organization_id,code' })
           .select()
           .single();
-        if (!error && data) saved = data;
+        if (error) {
+          cloudError = error.message || error.code || 'Błąd zapisu w Supabase';
+          console.warn('[studentGovDocsService] Supabase upsertDocument error:', error);
+        } else if (data) {
+          saved = data;
+        }
       }
     } catch (e) {
+      cloudError = e?.message || 'Brak połączenia z chmurą Supabase';
       console.warn('[studentGovDocsService] Błąd zapisu do Supabase, używam zapisu lokalnego:', e);
     }
 
@@ -512,7 +528,11 @@ export const studentGovDocsService = {
       localStorage.setItem(LOCAL_STORAGE_DOCS_KEY, JSON.stringify(updatedList));
     } catch {}
 
-    return fallbackDoc;
+    return {
+      ...fallbackDoc,
+      syncedToCloud: Boolean(saved),
+      cloudError: saved ? null : (cloudError || 'Błąd synchronizacji z chmurą Supabase'),
+    };
   },
 
   // Usunięcie dokumentu
@@ -569,7 +589,7 @@ export const studentGovDocsService = {
         .eq('organization_id', ORG_ID)
         .order('meeting_date', { ascending: false });
 
-      if (academicYear) {
+      if (academicYear && academicYear !== 'ALL') {
         query = query.eq('academic_year', academicYear);
       }
 
@@ -608,12 +628,13 @@ export const studentGovDocsService = {
   // Zapis protokołu posiedzenia
   async saveProtocol(protocol) {
     const rawDate = protocol.meeting_date || protocol.date || new Date().toISOString().slice(0, 10);
+    const rawAcademicYear = protocol.academic_year || protocol.academicYear || '2026/2027';
     const driveFolderUrl = (protocol.drive_folder_url || protocol.driveFolderUrl || '').trim();
     const originalFileUrl = (protocol.original_file_url || protocol.originalFileUrl || protocol.file_url || protocol.fileUrl || '').trim();
 
     const payload = {
       organization_id: ORG_ID,
-      academic_year: protocol.academic_year || protocol.academicYear || '2026/2027',
+      academic_year: rawAcademicYear === 'ALL' ? '2026/2027' : rawAcademicYear,
       protocol_number: String(protocol.protocol_number || protocol.protocolNumber || '').trim(),
       meeting_id: protocol.meeting_id || protocol.meetingId || null,
       meeting_code: protocol.meeting_code || protocol.meetingCode || 'P01',
@@ -639,6 +660,7 @@ export const studentGovDocsService = {
     };
 
     let saved = null;
+    let cloudError = null;
     try {
       const supabasePayload = {
         organization_id: payload.organization_id,
@@ -658,27 +680,41 @@ export const studentGovDocsService = {
         discussion_content: payload.discussion_content,
         resolutions_summary: payload.resolutions_summary,
         attendees_list: payload.attendees_list,
+        drive_folder_url: payload.drive_folder_url,
+        original_file_url: payload.original_file_url,
         drive_url: payload.drive_url,
+        storage_path: payload.storage_path,
         updated_at: payload.updated_at,
       };
 
-      if (protocol.id && !String(protocol.id).startsWith('prot_ss_')) {
+      if (isValidUuid(protocol.id)) {
         const { data, error } = await supabase
           .from('meeting_protocols')
           .update(supabasePayload)
           .eq('id', protocol.id)
           .select()
           .single();
-        if (!error && data) saved = data;
+        if (error) {
+          cloudError = error.message || error.code || 'Błąd aktualizacji protokołu w Supabase';
+          console.warn('[studentGovDocsService] Supabase updateProtocol error:', error);
+        } else if (data) {
+          saved = data;
+        }
       } else {
         const { data, error } = await supabase
           .from('meeting_protocols')
-          .insert([supabasePayload])
+          .upsert([supabasePayload], { onConflict: 'organization_id,protocol_number' })
           .select()
           .single();
-        if (!error && data) saved = data;
+        if (error) {
+          cloudError = error.message || error.code || 'Błąd zapisu protokołu w Supabase';
+          console.warn('[studentGovDocsService] Supabase upsertProtocol error:', error);
+        } else if (data) {
+          saved = data;
+        }
       }
     } catch (e) {
+      cloudError = e?.message || 'Brak połączenia z chmurą Supabase';
       console.warn('[studentGovDocsService] Błąd zapisu protokołu do Supabase:', e);
     }
 
@@ -702,7 +738,11 @@ export const studentGovDocsService = {
       localStorage.setItem(LOCAL_STORAGE_PROTOCOLS_KEY, JSON.stringify(nextList));
     } catch {}
 
-    return fallbackProt;
+    return {
+      ...fallbackProt,
+      syncedToCloud: Boolean(saved),
+      cloudError: saved ? null : (cloudError || 'Błąd synchronizacji protokołu z chmurą Supabase'),
+    };
   },
 
   // Usunięcie protokołu

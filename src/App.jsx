@@ -8,6 +8,7 @@ import {
   Wifi,
   WifiOff,
   CheckCircle2,
+  AlertTriangle,
   X,
   Settings,
   ChevronDown,
@@ -41,7 +42,7 @@ import { getLocalContacts, saveLocalContact } from './services/contactsService';
 import { useAuth } from './context/AuthContext';
 import { useOrg } from './context/OrgContext';
 import { useAcademicYear } from './context/AcademicYearContext';
-import { fetchAllData, fetchAllKancelariaData, sendToBackend, AUTHORIZED_INDEXES } from './services/googleSheets';
+import { fetchAllData, fetchAllKancelariaData, sendToBackend, invalidateKancelariaCache, AUTHORIZED_INDEXES } from './services/googleSheets';
 import { fetchTeamupEvents, fetchTeamupSubcalendars, DEFAULT_SUBCALENDAR_ID, isValidAcademicDate } from './services/teamupService';
 import { getRecordKey } from './utils/helpers';
 import { getAcademicYearKey, getAcademicYearFromDate } from './utils/academicYear';
@@ -367,12 +368,12 @@ export default function App() {
   }, [selectedSubcalendar, academicYear, customStartDate, customEndDate, currentOrg, getRangeForYear, mergeMeetingWithLocalStorage]);
 
   // ── Fetch All Live Data & Categorize by Approved/Archived/Resigned Keys ───
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (forceRefresh = false) => {
     setLoading(true);
     setError(null);
     try {
       const [sheetsData, subcals] = await Promise.all([
-        fetchAllData(currentOrg.sheetId),
+        fetchAllData(currentOrg.sheetId, forceRefresh === true),
         fetchTeamupSubcalendars(),
       ]);
 
@@ -558,14 +559,24 @@ export default function App() {
 
     try {
       await sendToBackend(payload);
-      setToastMessage(`Zarejestrowano pismo ${nextId} w backendzie`);
+      invalidateKancelariaCache();
+      setToastMessage({
+        type: 'success',
+        text: `Zarejestrowano i zsynchronizowano pismo ${nextId} z chmurą (Google Sheets).`,
+      });
+      loadData(true).catch(() => {});
+      setTimeout(() => setToastMessage(null), 5000);
+      return { syncedToCloud: true, cloudError: null };
     } catch (err) {
       console.error('Błąd zapisu pisma w chmurze:', err);
-      setToastMessage(`Zapisano lokalnie (błąd chmury: ${err.message})`);
-    } finally {
-      setTimeout(() => setToastMessage(null), 4000);
+      setToastMessage({
+        type: 'warning',
+        text: `Uwaga: Zapisano wyłącznie lokalnie na tym komputerze (błąd synchronizacji z chmurą: ${err?.message || 'brak połączenia'}) – inni członkowie Zarządu nie zobaczą tego wpisu.`,
+      });
+      setTimeout(() => setToastMessage(null), 12000);
+      return { syncedToCloud: false, cloudError: err?.message || 'Błąd synchronizacji z Google Apps Script' };
     }
-  }, [user]);
+  }, [user, loadData]);
 
   const handleEditCorrespondence = useCallback(async (entry) => {
     const sygnatura = entry.sygnatura || entry.id;
@@ -617,14 +628,24 @@ export default function App() {
 
     try {
       await sendToBackend(payload);
-      setToastMessage("Pomyślnie zaktualizowano dane pisma w Kancelarii");
+      invalidateKancelariaCache();
+      setToastMessage({
+        type: 'success',
+        text: `Zaktualizowano i zsynchronizowano pismo ${sygnatura} z chmurą (Google Sheets).`,
+      });
+      loadData(true).catch(() => {});
+      setTimeout(() => setToastMessage(null), 5000);
+      return { syncedToCloud: true, cloudError: null };
     } catch (err) {
       console.error('Błąd edycji pisma w chmurze:', err);
-      setToastMessage("Pomyślnie zaktualizowano dane pisma w Kancelarii");
-    } finally {
-      setTimeout(() => setToastMessage(null), 4000);
+      setToastMessage({
+        type: 'warning',
+        text: `Uwaga: Zapisano wyłącznie lokalnie na tym komputerze (błąd synchronizacji z chmurą: ${err?.message || 'brak połączenia'}) – inni członkowie Zarządu nie zobaczą tego wpisu.`,
+      });
+      setTimeout(() => setToastMessage(null), 12000);
+      return { syncedToCloud: false, cloudError: err?.message || 'Błąd synchronizacji z Google Apps Script' };
     }
-  }, []);
+  }, [loadData]);
 
   const handleDeleteCorrespondence = useCallback(async (sygnatura) => {
     const payload = {
@@ -1192,15 +1213,33 @@ export default function App() {
     <div className="min-h-screen bg-slate-50 text-slate-900">
 
       {/* ── Toast Notification Banner ───────────────────────────────────────── */}
-      {toastMessage && (
-        <div className="fixed bottom-5 right-5 z-50 bg-slate-900 text-white px-4 py-3 rounded-xl shadow-2xl flex items-center gap-3 border border-slate-800 animate-in slide-in-from-bottom-5 duration-200 text-xs print:hidden">
-          <CheckCircle2 size={16} className="text-emerald-400 shrink-0" />
-          <span>{toastMessage}</span>
-          <button onClick={() => setToastMessage(null)} className="text-slate-400 hover:text-white ml-2">
-            <X size={14} />
-          </button>
-        </div>
-      )}
+      {toastMessage && (() => {
+        const isWarning = typeof toastMessage === 'object' && toastMessage?.type === 'warning';
+        const messageText = typeof toastMessage === 'object' ? toastMessage?.text : toastMessage;
+        return (
+          <div
+            role="alert"
+            className={`fixed bottom-5 right-5 z-50 max-w-md px-4 py-3 rounded-xl shadow-2xl flex items-start gap-3 border animate-in slide-in-from-bottom-5 duration-200 text-xs print:hidden ${
+              isWarning
+                ? 'bg-red-950 text-red-50 border-red-700'
+                : 'bg-slate-900 text-white border-slate-800'
+            }`}
+          >
+            {isWarning ? (
+              <AlertTriangle size={16} className="text-amber-400 shrink-0 mt-0.5" />
+            ) : (
+              <CheckCircle2 size={16} className="text-emerald-400 shrink-0 mt-0.5" />
+            )}
+            <span className="leading-relaxed">{messageText}</span>
+            <button
+              onClick={() => setToastMessage(null)}
+              className={isWarning ? 'text-red-300 hover:text-white ml-2 shrink-0' : 'text-slate-400 hover:text-white ml-2 shrink-0'}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        );
+      })()}
 
       {/* ── Header ─────────────────────────────────────────────────────────── */}
       <header className="border-b border-slate-200 bg-white/95 backdrop-blur-md sticky top-0 z-30 print:hidden shadow-xs">

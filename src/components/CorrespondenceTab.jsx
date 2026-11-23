@@ -290,6 +290,7 @@ function CorrespondenceTab({
   const [isSaving, setIsSaving] = useState(false);
   const [isGeneratingDoc, setIsGeneratingDoc] = useState(false);
   const [generateDocNotice, setGenerateDocNotice] = useState(null);
+  const [syncNotice, setSyncNotice] = useState(null);
   const [previewLetterItem, setPreviewLetterItem] = useState(null);
   const [isPreviewEditable, setIsPreviewEditable] = useState(false);
   const [previewFields, setPreviewFields] = useState({
@@ -534,10 +535,27 @@ function CorrespondenceTab({
 
     try {
       if (onEditCorrespondence) {
-        await onEditCorrespondence(updatedEntry);
+        const res = await onEditCorrespondence(updatedEntry);
+        if (res && res.syncedToCloud === false) {
+          setSyncNotice({
+            type: 'warning',
+            text: 'Uwaga: Zapisano wyłącznie lokalnie na tym komputerze (błąd synchronizacji z chmurą) – inni członkowie Zarządu nie zobaczą tego wpisu.',
+            details: res.cloudError,
+          });
+        } else if (res && res.syncedToCloud === true) {
+          setSyncNotice({
+            type: 'success',
+            text: `Zaktualizowano i zsynchronizowano pismo ${sygnatura} z chmurą (Google Sheets).`,
+          });
+        }
       }
     } catch (err) {
       console.error('Błąd zapisu edycji pisma:', err);
+      setSyncNotice({
+        type: 'warning',
+        text: 'Uwaga: Zapisano wyłącznie lokalnie na tym komputerze (błąd synchronizacji z chmurą) – inni członkowie Zarządu nie zobaczą tego wpisu.',
+        details: err?.message,
+      });
     } finally {
       setIsSaving(false);
     }
@@ -762,16 +780,33 @@ function CorrespondenceTab({
       (c) => (c.sygnatura && c.sygnatura === updated.sygnatura) || (c.id && c.id === updated.id)
     );
 
+    let syncResult = null;
     if (!exists && onAddCorrespondence) {
-      await onAddCorrespondence(updated);
+      syncResult = await onAddCorrespondence(updated);
     } else if (onEditCorrespondence) {
-      await onEditCorrespondence(updated);
+      syncResult = await onEditCorrespondence(updated);
     }
 
-    setGenerateDocNotice({
-      type: 'success',
-      text: `Pismo zostało zapisane w Dzienniku Korespondencji (${updated.sygnatura}). Możesz teraz pobrać wydruk PDF lub zapisać w Google Docs.`,
-    });
+    if (syncResult && syncResult.syncedToCloud === false) {
+      setSyncNotice({
+        type: 'warning',
+        text: 'Uwaga: Zapisano wyłącznie lokalnie na tym komputerze (błąd synchronizacji z chmurą) – inni członkowie Zarządu nie zobaczą tego wpisu.',
+        details: syncResult.cloudError,
+      });
+      setGenerateDocNotice({
+        type: 'warning',
+        text: `Uwaga: Pismo (${updated.sygnatura}) zapisano wyłącznie lokalnie na tym komputerze (błąd synchronizacji z chmurą: ${syncResult.cloudError || 'brak połączenia'}).`,
+      });
+    } else {
+      setSyncNotice({
+        type: 'success',
+        text: `Zapisano i zsynchronizowano pismo ${updated.sygnatura} z chmurą (Google Sheets).`,
+      });
+      setGenerateDocNotice({
+        type: 'success',
+        text: `Pismo zostało zapisane i zsynchronizowane z chmurą w Dzienniku Korespondencji (${updated.sygnatura}). Możesz teraz pobrać wydruk PDF lub zapisać w Google Docs.`,
+      });
+    }
   };
 
   const handleGenerateDoc = async (item) => {
@@ -892,7 +927,7 @@ function CorrespondenceTab({
     setModalMode('form');
   };
 
-  const handleCreateSubmit = (e) => {
+  const handleCreateSubmit = async (e) => {
     e.preventDefault();
     if (!newEntry.subject || !newEntry.sender) return;
 
@@ -936,7 +971,19 @@ function CorrespondenceTab({
     };
 
     const isDocMode = modalMode === 'createDoc';
-    onAddCorrespondence(entryToSave);
+    const syncResult = await onAddCorrespondence(entryToSave);
+    if (syncResult && syncResult.syncedToCloud === false) {
+      setSyncNotice({
+        type: 'warning',
+        text: 'Uwaga: Zapisano wyłącznie lokalnie na tym komputerze (błąd synchronizacji z chmurą) – inni członkowie Zarządu nie zobaczą tego wpisu.',
+        details: syncResult.cloudError,
+      });
+    } else if (syncResult && syncResult.syncedToCloud === true) {
+      setSyncNotice({
+        type: 'success',
+        text: `Zarejestrowano i zsynchronizowano pismo ${nextId} z chmurą (Google Sheets).`,
+      });
+    }
     setIsAddModalOpen(false);
     setParseNotice(null);
     setRawPastedText('');
@@ -975,6 +1022,41 @@ function CorrespondenceTab({
       </datalist>
 
       {/* ── Top Header & Actions ────────────────────────────────────────── */}
+      {syncNotice && (
+        <div
+          role="alert"
+          className={`rounded-2xl border px-4 py-3.5 flex items-start justify-between gap-3 shadow-xs print:hidden ${
+            syncNotice.type === 'warning'
+              ? 'bg-red-50 border-red-300 text-red-900'
+              : 'bg-emerald-50 border-emerald-300 text-emerald-900'
+          }`}
+        >
+          <div className="flex items-start gap-2.5 text-xs leading-relaxed">
+            {syncNotice.type === 'warning' ? (
+              <AlertCircle size={18} className="text-red-600 shrink-0 mt-0.5" />
+            ) : (
+              <CheckCircle2 size={18} className="text-emerald-600 shrink-0 mt-0.5" />
+            )}
+            <div>
+              <p className="font-bold">{syncNotice.text}</p>
+              {syncNotice.details && (
+                <p className="mt-1 text-[11px] font-mono opacity-85">
+                  Szczegóły techniczne: {syncNotice.details}
+                </p>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSyncNotice(null)}
+            className="p-1 rounded-lg hover:bg-black/5 shrink-0 cursor-pointer"
+            title="Zamknij komunikat"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
+
       <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4 text-slate-900">
         <div>
           <div className="flex items-center gap-2.5 flex-wrap">

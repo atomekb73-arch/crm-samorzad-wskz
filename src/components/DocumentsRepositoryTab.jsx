@@ -76,6 +76,7 @@ export default function DocumentsRepositoryTab({
   const [editingProtocol, setEditingProtocol] = useState(null);
   const [rawAttendanceInput, setRawAttendanceInput] = useState('');
   const [deleteConfirmation, setDeleteConfirmation] = useState(null);
+  const [syncNotice, setSyncNotice] = useState(null);
 
   // Szybkie przełączanie obecności członka Samorządu
   const toggleMemberPresence = (member) => {
@@ -184,20 +185,40 @@ export default function DocumentsRepositoryTab({
   const filteredProtocols = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
     return protocols.filter((p) => {
+      if (academicYear && academicYear !== 'ALL' && p.academic_year && p.academic_year !== academicYear) {
+        return false;
+      }
       if (!q) return true;
       const haystack = `${p.protocol_number} ${p.title} ${p.chairperson} ${p.recorder} ${p.agenda} ${p.resolutions_summary}`.toLowerCase();
       return haystack.includes(q);
     });
-  }, [protocols, searchQuery]);
+  }, [protocols, searchQuery, academicYear]);
 
   // Zapisywanie dokumentu
   const handleSaveDoc = async (docData) => {
     try {
-      await studentGovDocsService.saveDocument(docData);
+      const savedResult = await studentGovDocsService.saveDocument(docData);
       setEditingDoc(null);
       await loadData();
+      if (savedResult && savedResult.syncedToCloud === false) {
+        setSyncNotice({
+          type: 'warning',
+          text: 'Uwaga: Zapisano wyłącznie lokalnie na tym komputerze (błąd synchronizacji z chmurą) – inni członkowie Zarządu nie zobaczą tego wpisu.',
+          details: savedResult.cloudError || 'Brak połączenia z tabelą public.official_documents w Supabase.',
+        });
+      } else {
+        setSyncNotice({
+          type: 'success',
+          text: `Zapisano i zsynchronizowano z chmurą (Supabase): ${savedResult?.code || docData?.code || 'Akt prawny'}. Wpis jest widoczny dla wszystkich członków Zarządu.`,
+        });
+      }
     } catch (err) {
       console.error('Błąd zapisu dokumentu:', err);
+      setSyncNotice({
+        type: 'warning',
+        text: 'Uwaga: Zapisano wyłącznie lokalnie na tym komputerze (błąd synchronizacji z chmurą) – inni członkowie Zarządu nie zobaczą tego wpisu.',
+        details: err?.message || 'Nieznany błąd zapisu.',
+      });
     }
   };
 
@@ -215,11 +236,28 @@ export default function DocumentsRepositoryTab({
   // Zapisywanie protokołu
   const handleSaveProtocol = async (protocolData) => {
     try {
-      await studentGovDocsService.saveProtocol(protocolData);
+      const savedResult = await studentGovDocsService.saveProtocol(protocolData);
       setEditingProtocol(null);
       await loadData();
+      if (savedResult && savedResult.syncedToCloud === false) {
+        setSyncNotice({
+          type: 'warning',
+          text: 'Uwaga: Zapisano wyłącznie lokalnie na tym komputerze (błąd synchronizacji z chmurą) – inni członkowie Zarządu nie zobaczą tego wpisu.',
+          details: savedResult.cloudError || 'Brak połączenia z tabelą public.meeting_protocols w Supabase.',
+        });
+      } else {
+        setSyncNotice({
+          type: 'success',
+          text: `Zapisano i zsynchronizowano z chmurą (Supabase): ${savedResult?.protocol_number || protocolData?.protocol_number || 'Protokół'}. Wpis jest widoczny dla wszystkich członków Zarządu.`,
+        });
+      }
     } catch (err) {
       console.error('Błąd zapisu protokołu:', err);
+      setSyncNotice({
+        type: 'warning',
+        text: 'Uwaga: Zapisano wyłącznie lokalnie na tym komputerze (błąd synchronizacji z chmurą) – inni członkowie Zarządu nie zobaczą tego wpisu.',
+        details: err?.message || 'Nieznany błąd zapisu.',
+      });
     }
   };
 
@@ -265,7 +303,7 @@ export default function DocumentsRepositoryTab({
                 type="button"
                 onClick={() =>
                   setEditingDoc({
-                    academic_year: academicYear,
+                    academic_year: academicYear === 'ALL' ? '2026/2027' : academicYear,
                     category: selectedCategory === 'Wszystkie' ? 'Uchwały Zarządu' : selectedCategory,
                     body_type: 'zarzad',
                     document_date: new Date().toISOString().slice(0, 10),
@@ -289,7 +327,7 @@ export default function DocumentsRepositoryTab({
                 onClick={() => {
                   setRawAttendanceInput('');
                   setEditingProtocol({
-                    academic_year: academicYear,
+                    academic_year: academicYear === 'ALL' ? '2026/2027' : academicYear,
                     protocol_number: `PROT/SS_WSKZ/ZS/${String(protocols.length + 1).padStart(2, '0')}/${new Date().getFullYear()}`,
                     meeting_date: new Date().toISOString().slice(0, 10),
                     meeting_time: '18:00 - 20:00',
@@ -371,10 +409,46 @@ export default function DocumentsRepositoryTab({
             }`}
           >
             <Calendar size={15} />
-            <span>Protokoły z Posiedzeń ({protocols.length})</span>
+            <span>Protokoły z Posiedzeń ({filteredProtocols.length})</span>
           </button>
         </div>
       </div>
+
+      {/* ── Baner statusu synchronizacji z chmurą ─────────────────────────── */}
+      {syncNotice && (
+        <div
+          role="alert"
+          className={`rounded-2xl border px-4 py-3.5 flex items-start justify-between gap-3 shadow-xs print:hidden ${
+            syncNotice.type === 'warning'
+              ? 'bg-red-50 border-red-300 text-red-900'
+              : 'bg-emerald-50 border-emerald-300 text-emerald-900'
+          }`}
+        >
+          <div className="flex items-start gap-2.5 text-xs leading-relaxed">
+            {syncNotice.type === 'warning' ? (
+              <AlertCircle size={18} className="text-red-600 shrink-0 mt-0.5" />
+            ) : (
+              <CheckCircle2 size={18} className="text-emerald-600 shrink-0 mt-0.5" />
+            )}
+            <div>
+              <p className="font-bold">{syncNotice.text}</p>
+              {syncNotice.details && (
+                <p className="mt-1 text-[11px] font-mono opacity-85">
+                  Szczegóły techniczne: {syncNotice.details}
+                </p>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSyncNotice(null)}
+            className="p-1 rounded-lg hover:bg-black/5 shrink-0 cursor-pointer"
+            title="Zamknij komunikat"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
 
       {/* ── Główny Widok Dokumentów z Bocznym Panelem ──────────────────────── */}
       {activeMainTab === 'documents' && (
