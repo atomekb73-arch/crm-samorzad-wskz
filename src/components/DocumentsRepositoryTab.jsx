@@ -77,6 +77,7 @@ export default function DocumentsRepositoryTab({
   const [rawAttendanceInput, setRawAttendanceInput] = useState('');
   const [deleteConfirmation, setDeleteConfirmation] = useState(null);
   const [syncNotice, setSyncNotice] = useState(null);
+  const [isMigratingLocal, setIsMigratingLocal] = useState(false);
 
   // Szybkie przełączanie obecności członka Samorządu
   const toggleMemberPresence = (member) => {
@@ -141,18 +142,63 @@ export default function DocumentsRepositoryTab({
   const loadData = useCallback(async () => {
     setIsLoading(true);
     try {
+      const migrationRes = await studentGovDocsService.ensureAutoMigrationOnce();
       const [docsData, protocolsData] = await Promise.all([
         studentGovDocsService.getDocuments(academicYear),
         studentGovDocsService.getProtocols(academicYear),
       ]);
       setDocuments(docsData || []);
       setProtocols(protocolsData || []);
+      if (
+        migrationRes &&
+        migrationRes.ok &&
+        (migrationRes.migratedDocsCount > 0 || migrationRes.migratedProtocolsCount > 0)
+      ) {
+        setSyncNotice({
+          type: 'success',
+          text: `Automatycznie zsynchronizowano pamięć lokalną z chmurą Supabase: wysłano ${migrationRes.migratedDocsCount} aktów i ${migrationRes.migratedProtocolsCount} protokołów (bez nadpisywania istniejących wpisów).`,
+        });
+      }
     } catch (err) {
       console.error('Błąd ładowania repozytorium dokumentów:', err);
     } finally {
       setIsLoading(false);
     }
   }, [academicYear]);
+
+  // Ręczna synchronizacja pamięci lokalnej z chmurą Supabase
+  const handleSyncLocalToCloud = async () => {
+    setIsMigratingLocal(true);
+    try {
+      const res = await studentGovDocsService.migrateLocalStorageToCloud();
+      await loadData();
+      if (!res.ok) {
+        setSyncNotice({
+          type: 'warning',
+          text: 'Nie udało się zsynchronizować pamięci lokalnej z chmurą Supabase.',
+          details: res.error,
+        });
+      } else if (res.migratedDocsCount > 0 || res.migratedProtocolsCount > 0) {
+        setSyncNotice({
+          type: 'success',
+          text: `Zsynchronizowano pamięć lokalną z chmurą: dodano ${res.migratedDocsCount} aktów i ${res.migratedProtocolsCount} protokołów (istniejące wpisy w chmurze pozostały nienaruszone).`,
+        });
+      } else {
+        setSyncNotice({
+          type: 'success',
+          text: 'Pamięć lokalna jest w pełni zgodna z chmurą Supabase — brak brakujących wpisów do wysłania.',
+        });
+      }
+    } catch (err) {
+      setSyncNotice({
+        type: 'warning',
+        text: 'Błąd podczas synchronizacji pamięci lokalnej z chmurą.',
+        details: err?.message,
+      });
+    } finally {
+      setIsMigratingLocal(false);
+    }
+  };
 
   useEffect(() => {
     loadData();
@@ -370,6 +416,17 @@ export default function DocumentsRepositoryTab({
             >
               <FileText size={15} className="text-[#1e3a8a]" />
               <span>Wystaw Pismo A4</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSyncLocalToCloud}
+              disabled={isMigratingLocal || isLoading}
+              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 shadow-2xs transition cursor-pointer disabled:opacity-50"
+              title="Wyszukaj wpisy zapisane wcześniej lokalnie w tej przeglądarce i bezpiecznie dograj brakujące do Supabase"
+            >
+              <HardDrive size={14} className={isMigratingLocal ? 'animate-pulse text-emerald-700' : 'text-emerald-700'} />
+              <span>{isMigratingLocal ? 'Synchronizowanie...' : 'Zsynchronizuj pamięć lokalną z chmurą'}</span>
             </button>
 
             <button

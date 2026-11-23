@@ -404,12 +404,190 @@ export function filterStudentGovDocuments({
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isValidUuid = (val) => typeof val === 'string' && UUID_REGEX.test(val);
 
+const LEGACY_STORAGE_DOCS_KEYS = [LOCAL_STORAGE_DOCS_KEY, 'kanc_student_gov_official_docs_v1'];
+const LEGACY_STORAGE_PROTOCOLS_KEYS = [LOCAL_STORAGE_PROTOCOLS_KEY, 'kanc_student_gov_meeting_protocols_v1'];
+let _autoMigrationPromise = null;
+
+function readLocalRecordsFromKeys(keys) {
+  const results = [];
+  if (typeof localStorage === 'undefined') return results;
+  for (const key of keys) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        results.push(...parsed);
+      }
+    } catch {}
+  }
+  return results;
+}
+
 /**
  * Główny serwis wymiany danych z Supabase + pamięcią lokalną
  */
 export const studentGovDocsService = {
+  // Jednorazowa / ręczna bezpieczna migracja wpisów z localStorage do Supabase (ON CONFLICT DO NOTHING)
+  async migrateLocalStorageToCloud() {
+    try {
+      const localDocs = readLocalRecordsFromKeys(LEGACY_STORAGE_DOCS_KEYS);
+      const localProtocols = readLocalRecordsFromKeys(LEGACY_STORAGE_PROTOCOLS_KEYS);
+
+      let migratedDocsCount = 0;
+      let migratedProtocolsCount = 0;
+
+      // 1. Migracja brakujących Aktów Prawnych
+      if (localDocs.length > 0) {
+        const { data: cloudDocs, error: docsFetchErr } = await supabase
+          .from('official_documents')
+          .select('code')
+          .eq('organization_id', ORG_ID);
+
+        if (docsFetchErr) {
+          return { ok: false, migratedDocsCount: 0, migratedProtocolsCount: 0, error: docsFetchErr.message };
+        }
+
+        const existingCodes = new Set(
+          (cloudDocs || []).map((d) => String(d.code || '').trim().toLowerCase())
+        );
+
+        const seenLocalCodes = new Set();
+        const docsToInsert = [];
+
+        for (const doc of localDocs) {
+          const code = String(doc?.code || '').trim();
+          const title = String(doc?.title || '').trim();
+          const codeKey = code.toLowerCase();
+          if (!code || !title || existingCodes.has(codeKey) || seenLocalCodes.has(codeKey)) continue;
+          seenLocalCodes.add(codeKey);
+
+          const rawDate = doc.document_date || doc.date || new Date().toISOString().slice(0, 10);
+          const rawAcademicYear = doc.academic_year || doc.academicYear || '2026/2027';
+          docsToInsert.push({
+            organization_id: ORG_ID,
+            academic_year: rawAcademicYear === 'ALL' ? '2026/2027' : rawAcademicYear,
+            code,
+            title,
+            category: doc.category || 'Uchwały Zarządu',
+            body_type: doc.body_type || doc.bodyType || 'zarzad',
+            document_date: rawDate,
+            effective_date: doc.effective_date || rawDate,
+            status: doc.status || 'obowiazujacy',
+            description: doc.description || '',
+            file_url: doc.file_url || doc.fileUrl || doc.driveUrl || '',
+            storage_path: doc.storage_path || doc.storagePath || null,
+            is_public: Boolean(doc.is_public ?? doc.isPublic ?? false),
+            updated_at: new Date().toISOString(),
+          });
+        }
+
+        if (docsToInsert.length > 0) {
+          const { data: insertedDocs, error: insertDocsErr } = await supabase
+            .from('official_documents')
+            .upsert(docsToInsert, { onConflict: 'organization_id,code', ignoreDuplicates: true })
+            .select('id');
+          if (insertDocsErr) {
+            return { ok: false, migratedDocsCount: 0, migratedProtocolsCount: 0, error: insertDocsErr.message };
+          }
+          migratedDocsCount = Array.isArray(insertedDocs) ? insertedDocs.length : docsToInsert.length;
+        }
+      }
+
+      // 2. Migracja brakujących Protokołów z Posiedzeń
+      if (localProtocols.length > 0) {
+        const { data: cloudProts, error: protsFetchErr } = await supabase
+          .from('meeting_protocols')
+          .select('protocol_number')
+          .eq('organization_id', ORG_ID);
+
+        if (protsFetchErr) {
+          return { ok: false, migratedDocsCount, migratedProtocolsCount: 0, error: protsFetchErr.message };
+        }
+
+        const existingNumbers = new Set(
+          (cloudProts || []).map((p) => String(p.protocol_number || '').trim().toLowerCase())
+        );
+
+        const seenLocalNumbers = new Set();
+        const protsToInsert = [];
+
+        for (const p of localProtocols) {
+          const protocolNumber = String(p?.protocol_number || p?.protocolNumber || '').trim();
+          const title = String(p?.title || '').trim();
+          const numKey = protocolNumber.toLowerCase();
+          if (!protocolNumber || !title || existingNumbers.has(numKey) || seenLocalNumbers.has(numKey)) continue;
+          seenLocalNumbers.add(numKey);
+
+          const rawDate = p.meeting_date || p.date || new Date().toISOString().slice(0, 10);
+          const rawAcademicYear = p.academic_year || p.academicYear || '2026/2027';
+          const driveFolderUrl = (p.drive_folder_url || p.driveFolderUrl || '').trim();
+          const originalFileUrl = (p.original_file_url || p.originalFileUrl || p.file_url || p.fileUrl || '').trim();
+
+          protsToInsert.push({
+            organization_id: ORG_ID,
+            academic_year: rawAcademicYear === 'ALL' ? '2026/2027' : rawAcademicYear,
+            protocol_number: protocolNumber,
+            meeting_id: p.meeting_id || p.meetingId || null,
+            meeting_code: p.meeting_code || p.meetingCode || 'P01',
+            meeting_date: rawDate,
+            meeting_time: p.meeting_time || p.meetingTime || '18:00 - 20:00',
+            location: p.location || 'Biuro Samorządu WSKZ / Google Meet',
+            body_type: p.body_type || p.bodyType || 'zarzad',
+            title,
+            chairperson: p.chairperson || 'Przewodnicząca RSS',
+            recorder: p.recorder || 'Sekretarz RSS',
+            attendees_count: Number(p.attendees_count ?? (Array.isArray(p.attendees_list) ? p.attendees_list.length : 0)),
+            agenda: p.agenda || '',
+            discussion_content: p.discussion_content || p.discussionContent || '',
+            resolutions_summary: p.resolutions_summary || p.resolutionsSummary || '',
+            attendees_list: Array.isArray(p.attendees_list) ? p.attendees_list : [],
+            drive_folder_url: driveFolderUrl,
+            original_file_url: originalFileUrl,
+            drive_url: originalFileUrl || driveFolderUrl || p.drive_url || '',
+            storage_path: p.storage_path || null,
+            updated_at: new Date().toISOString(),
+          });
+        }
+
+        if (protsToInsert.length > 0) {
+          const { data: insertedProts, error: insertProtsErr } = await supabase
+            .from('meeting_protocols')
+            .upsert(protsToInsert, { onConflict: 'organization_id,protocol_number', ignoreDuplicates: true })
+            .select('id');
+          if (insertProtsErr) {
+            return { ok: false, migratedDocsCount, migratedProtocolsCount: 0, error: insertProtsErr.message };
+          }
+          migratedProtocolsCount = Array.isArray(insertedProts) ? insertedProts.length : protsToInsert.length;
+        }
+      }
+
+      return { ok: true, migratedDocsCount, migratedProtocolsCount, error: null };
+    } catch (err) {
+      console.warn('[studentGovDocsService] Błąd migracji localStorage -> Supabase:', err);
+      return {
+        ok: false,
+        migratedDocsCount: 0,
+        migratedProtocolsCount: 0,
+        error: err?.message || 'Błąd połączenia z Supabase',
+      };
+    }
+  },
+
+  async ensureAutoMigrationOnce() {
+    if (!_autoMigrationPromise) {
+      _autoMigrationPromise = this.migrateLocalStorageToCloud().catch(() => ({
+        ok: false,
+        migratedDocsCount: 0,
+        migratedProtocolsCount: 0,
+      }));
+    }
+    return _autoMigrationPromise;
+  },
+
   // Pobieranie dokumentów / aktów
   async getDocuments(academicYear = null) {
+    await this.ensureAutoMigrationOnce();
     try {
       let query = supabase
         .from('official_documents')
@@ -558,6 +736,7 @@ export const studentGovDocsService = {
 
   // Pobieranie protokołów posiedzeń
   async getProtocols(academicYear = null) {
+    await this.ensureAutoMigrationOnce();
     const normalizeProt = (p) => {
       const isFolder = p.drive_url && p.drive_url.includes('/folders/');
       const rawList = Array.isArray(p.attendees_list) && p.attendees_list.length > 0
