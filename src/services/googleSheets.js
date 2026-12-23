@@ -1074,6 +1074,7 @@ export const OFFICIAL_2026_2027_CORRESPONDENCE = [
     przedmiot: "Pismo Europosła Piotra Müllera ws. obniżek stypendiów studenckich i interwencji w MNiSW",
     tresc: "Przekazanie listu Posła do PE Piotra Müllera dotyczącego obniżek stypendiów oraz interwencji w MNiSW wraz z prośbą o dane na temat sytuacji stypendialnej w WSKZ.",
     summary: "Przekazanie listu Posła do PE Piotra Müllera dotyczącego obniżek stypendiów oraz interwencji w MNiSW wraz z prośbą o dane na temat sytuacji stypendialnej w WSKZ.",
+    lokalizacjaDrive: "https://drive.google.com/file/d/1zYrVtQcVOCCuN60sVdpNI-Fd5qkG-FpU/view",
     sourceCitation: "Mail Biura Poselskiego z 16.12.2026 r. (zał. List od europosła Piotra Mullera.pdf)"
   },
   {
@@ -1090,6 +1091,7 @@ export const OFFICIAL_2026_2027_CORRESPONDENCE = [
     przedmiot: "Potwierdzenie wprowadzenia oferty studiów podyplomowych „Peacebuilding” do kalendarzy wydziałowych",
     tresc: "Potwierdzenie realizacji wniosku z 05.11.2026 r. (DK/2026/11/04) – publikacja wyróżnionego wpisu w obu kalendarzach wydziałowych w dniach 7–15.11 oraz 7–15.12.2026 r. i przekazanie materiałów kołom naukowym.",
     summary: "Potwierdzenie realizacji wniosku z 05.11.2026 r. (DK/2026/11/04) – publikacja wyróżnionego wpisu w obu kalendarzach wydziałowych w dniach 7–15.11 oraz 7–15.12.2026 r. i przekazanie materiałów kołom naukowym.",
+    lokalizacjaDrive: "https://drive.google.com/file/d/1eekAtji2EjNtHvp435NT1u0vrSRnXjRj/view",
     sourceCitation: "Mail T. Bratkowskiego z 08.11.2026 r. (zał. Sygn_akt_DK_2026_11_06.pdf)"
   },
   {
@@ -1122,6 +1124,7 @@ export const OFFICIAL_2026_2027_CORRESPONDENCE = [
     przedmiot: "Przekazanie podpisanego dokumentu delegacji służbowej (A. Smugowski)",
     tresc: "Odesłanie uzupełnionego i podpisanego przez Przewodniczącą RSS skanu delegacji dla Arkadiusza Smugowskiego.",
     summary: "Odesłanie uzupełnionego i podpisanego przez Przewodniczącą RSS skanu delegacji dla Arkadiusza Smugowskiego.",
+    lokalizacjaDrive: "https://drive.google.com/file/d/1T9Se38Y66zV5UoUpS6T_H6wNQ-X3k5-R/view",
     sourceCitation: "Mail A. Rusnarczyk z 12.11.2026 r. (zał. Dokument_2026-11-12_180512.pdf)"
   },
   {
